@@ -44,12 +44,28 @@
         }
       },
       "required": ["id", "employeeName", "type", "photo", "timestamp", "location"]
+    },
+    "AdminTicket": {
+      "title": "AdminTicket",
+      "description": "A temp security authorization ticket created to permit secure write/delete operations on attendance records.",
+      "type": "object",
+      "properties": {
+        "secret": {
+          "type": "string",
+          "description": "The secret admin passkey"
+        }
+      },
+      "required": ["secret"]
     }
   },
   "firestore": {
     "attendance": {
       "schema": "AttendanceRecord",
       "description": "Collection of all employee attendance submissions"
+    },
+    "admin_tickets": {
+      "schema": "AdminTicket",
+      "description": "Collection of temporary administration tickets for updates and deletes"
     }
   }
 }

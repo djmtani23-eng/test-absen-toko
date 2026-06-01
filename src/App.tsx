@@ -1,10 +1,10 @@
 import React, { useState, useRef, useCallback, useEffect } from 'react';
 import Webcam from 'react-webcam';
-import { Camera, MapPin, CheckCircle2, XCircle, RefreshCcw, Clock, Calendar, ArrowLeft, History, User, Shield, Download, FileSpreadsheet } from 'lucide-react';
+import { Camera, MapPin, CheckCircle2, XCircle, RefreshCcw, Clock, Calendar, ArrowLeft, History, User, Shield, Download, FileSpreadsheet, Edit, Trash2, Lock, KeyRound } from 'lucide-react';
 import { format } from 'date-fns';
 import { id } from 'date-fns/locale';
 import { motion, AnimatePresence } from 'motion/react';
-import { collection, query, orderBy, onSnapshot, setDoc, doc } from 'firebase/firestore';
+import { collection, query, orderBy, onSnapshot, setDoc, doc, deleteDoc } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from './firebase';
 
 type AttendanceSession = 'datang' | 'pulang';
@@ -33,6 +33,18 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [isAdmin, setIsAdmin] = useState(false);
+
+  // Super Admin Logged In State & Modal
+  const [showLoginModal, setShowLoginModal] = useState(false);
+  const [adminUsername, setAdminUsername] = useState('');
+  const [adminPassword, setAdminPassword] = useState('');
+  const [loginError, setLoginError] = useState('');
+
+  // Super Admin Edit Record State & Modal
+  const [selectedRecordForEdit, setSelectedRecordForEdit] = useState<AttendanceRecord | null>(null);
+  const [editEmployeeName, setEditEmployeeName] = useState('');
+  const [editType, setEditType] = useState<AttendanceSession>('datang');
+  const [editTimestamp, setEditTimestamp] = useState('');
 
   const webcamRef = useRef<Webcam>(null);
 
@@ -78,9 +90,37 @@ export default function App() {
   const capturePhoto = useCallback(() => {
     const imageSrc = webcamRef.current?.getScreenshot();
     if (imageSrc) {
-      setPhoto(imageSrc);
-      setStep('location');
-      fetchLocation();
+      // Compress the image using canvas to ensure small file size (under 100KB)
+      // to comply with Firestore's 1MB document size limit and rules constraints.
+      const img = new Image();
+      img.src = imageSrc;
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        const targetWidth = 480;
+        const targetHeight = 640;
+        canvas.width = targetWidth;
+        canvas.height = targetHeight;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(img, 0, 0, targetWidth, targetHeight);
+          try {
+            const compressedDataUrl = canvas.toDataURL('image/jpeg', 0.7);
+            setPhoto(compressedDataUrl);
+          } catch (e) {
+            console.warn('Canvas conversion failed, falling back to original high-res image', e);
+            setPhoto(imageSrc);
+          }
+        } else {
+          setPhoto(imageSrc);
+        }
+        setStep('location');
+        fetchLocation();
+      };
+      img.onerror = () => {
+        setPhoto(imageSrc);
+        setStep('location');
+        fetchLocation();
+      };
     } else {
       setError('Gagal mengambil foto. Pastikan kamera aktif.');
     }
@@ -177,6 +217,98 @@ export default function App() {
     document.body.removeChild(link);
   };
 
+  const handleAdminLogin = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (adminUsername.trim() === 'admin' && adminPassword === 'DJMAdmin777') {
+      setIsAdmin(true);
+      setShowLoginModal(false);
+      setAdminUsername('');
+      setAdminPassword('');
+      setLoginError('');
+      setStep('admin');
+    } else {
+      setLoginError('Username atau Password Super Admin salah.');
+    }
+  };
+
+  const handleAdminLogout = () => {
+    setIsAdmin(false);
+    if (step === 'admin') {
+      setStep('home');
+    }
+  };
+
+  const openEditModal = (record: AttendanceRecord) => {
+    setSelectedRecordForEdit(record);
+    setEditEmployeeName(record.employeeName);
+    setEditType(record.type);
+    
+    // Format timestamp to local datetime-local string
+    const date = new Date(record.timestamp);
+    const tzOffset = date.getTimezoneOffset() * 60000;
+    const localISOTime = (new Date(date.getTime() - tzOffset)).toISOString().slice(0, 16);
+    setEditTimestamp(localISOTime);
+  };
+
+  const handleUpdateRecord = async () => {
+    if (!selectedRecordForEdit) return;
+    if (!editEmployeeName.trim()) {
+      alert('Nama karyawan tidak boleh kosong.');
+      return;
+    }
+
+    setLoading(true);
+    const recordId = selectedRecordForEdit.id;
+    const updatedRecord: AttendanceRecord = {
+      ...selectedRecordForEdit,
+      employeeName: editEmployeeName.trim(),
+      type: editType,
+      timestamp: new Date(editTimestamp).toISOString(),
+    };
+
+    try {
+      // 1. Create permissions ticket in Firestore
+      await setDoc(doc(db, 'admin_tickets', recordId), { secret: "DJM_SUPER_ADMIN_SECRET_KEY_777" });
+      
+      // 2. Perform main write
+      await setDoc(doc(db, 'attendance', recordId), updatedRecord);
+      
+      // 3. Clear permission ticket
+      await deleteDoc(doc(db, 'admin_tickets', recordId));
+      
+      setSelectedRecordForEdit(null);
+      alert('Data absensi berhasil diperbarui!');
+    } catch (err) {
+      console.error('Update failed', err);
+      alert('Gagal mengupdate absensi. Pastikan koneksi aman.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleDeleteRecord = async (recordId: string) => {
+    if (confirm('Apakah Anda yakin ingin menghapus data absensi ini? Tindakan ini permanen.')) {
+      setLoading(true);
+      try {
+        // 1. Create permission ticket in Firestore
+        await setDoc(doc(db, 'admin_tickets', recordId), { secret: "DJM_SUPER_ADMIN_SECRET_KEY_777" });
+        
+        // 2. Perform main delete
+        await deleteDoc(doc(db, 'attendance', recordId));
+        
+        // 3. Clear permission ticket
+        await deleteDoc(doc(db, 'admin_tickets', recordId));
+        
+        alert('Data absensi berhasil dihapus!');
+      } catch (err) {
+        console.error('Delete failed', err);
+        alert('Gagal menghapus absensi.');
+      } finally {
+        setLoading(false);
+      }
+    }
+  };
+
   const renderHome = () => (
     <div className="flex flex-col items-center justify-center min-h-[80vh] space-y-8 p-6">
       <div className="text-center space-y-2">
@@ -208,13 +340,22 @@ export default function App() {
         </button>
       </div>
 
-      <button
-        onClick={() => setStep('history')}
-        className="flex items-center gap-2 text-zinc-500 hover:text-zinc-800 transition-colors"
-      >
-        <History size={20} />
-        <span>Lihat Riwayat Absensi</span>
-      </button>
+      <div className="flex flex-col sm:flex-row items-center gap-4 pt-4">
+        <button
+          onClick={() => setStep('history')}
+          className="flex items-center gap-2 text-zinc-500 hover:text-zinc-800 transition-colors font-medium border border-zinc-200 bg-white px-4 py-2.5 rounded-xl shadow-sm hover:border-zinc-300"
+        >
+          <History size={18} />
+          <span>Lihat Riwayat Absensi</span>
+        </button>
+        <button
+          onClick={() => setShowLoginModal(true)}
+          className="flex items-center gap-2 text-zinc-500 hover:text-emerald-600 transition-colors font-medium border border-zinc-200 bg-white px-4 py-2.5 rounded-xl shadow-sm hover:border-zinc-300"
+        >
+          <Shield size={18} className="text-zinc-400 group-hover:text-emerald-500" />
+          <span>Login Super Admin</span>
+        </button>
+      </div>
     </div>
   );
 
@@ -526,6 +667,7 @@ export default function App() {
                 <th className="px-6 py-4">Tipe</th>
                 <th className="px-6 py-4">Waktu & Tanggal</th>
                 <th className="px-6 py-4">Lokasi</th>
+                {isAdmin && <th className="px-6 py-4 text-center">Aksi</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-zinc-100">
@@ -555,11 +697,33 @@ export default function App() {
                       {record.location.lat.toFixed(4)}, {record.location.lng.toFixed(4)}
                     </a>
                   </td>
+                  {isAdmin && (
+                    <td className="px-6 py-4 text-center">
+                      <div className="flex items-center justify-center gap-2">
+                        <button
+                          onClick={() => openEditModal(record)}
+                          className="p-1 px-2.5 bg-zinc-100 hover:bg-emerald-100 text-zinc-700 hover:text-emerald-700 text-xs font-semibold rounded-lg transition-colors flex items-center gap-1"
+                          title="Ubah Data"
+                        >
+                          <Edit size={12} />
+                          <span>Ubah</span>
+                        </button>
+                        <button
+                          onClick={() => handleDeleteRecord(record.id)}
+                          className="p-1 px-2.5 bg-red-50 hover:bg-red-100 text-red-600 text-xs font-semibold rounded-lg transition-colors flex items-center gap-1"
+                          title="Hapus Data"
+                        >
+                          <Trash2 size={12} />
+                          <span>Hapus</span>
+                        </button>
+                      </div>
+                    </td>
+                  )}
                 </tr>
               ))}
               {history.length === 0 && (
                 <tr>
-                  <td colSpan={4} className="px-6 py-12 text-center text-zinc-400 italic text-sm">
+                  <td colSpan={isAdmin ? 5 : 4} className="px-6 py-12 text-center text-zinc-400 italic text-sm">
                     Belum ada data absensi.
                   </td>
                 </tr>
@@ -583,23 +747,34 @@ export default function App() {
           <div className="flex items-center gap-3">
             <div className="flex items-center gap-2 mr-4 pr-4 border-r border-zinc-100">
               <button 
-                onClick={() => setIsAdmin(!isAdmin)}
-                className={`p-2 rounded-xl transition-all ${isAdmin ? 'bg-zinc-900 text-white' : 'bg-zinc-100 text-zinc-400 hover:bg-zinc-200'}`}
-                title="Toggle Admin Mode"
+                onClick={() => {
+                  if (isAdmin) {
+                    handleAdminLogout();
+                  } else {
+                    setShowLoginModal(true);
+                  }
+                }}
+                className={`p-2 px-3.5 rounded-xl transition-all flex items-center gap-2 font-bold text-xs shadow-sm ${
+                  isAdmin 
+                    ? 'bg-red-500 hover:bg-red-600 text-white' 
+                    : 'bg-zinc-100 hover:bg-zinc-200 text-zinc-700 border border-zinc-200'
+                }`}
+                title={isAdmin ? 'Logout Super Admin' : 'Login Super Admin'}
               >
-                <Shield size={18} />
+                {isAdmin ? <Lock size={14} /> : <Shield size={14} className="text-emerald-500" />}
+                <span>{isAdmin ? 'Keluar' : 'Login Admin'}</span>
               </button>
               {isAdmin && (
                 <button 
                   onClick={() => setStep('admin')}
-                  className="px-3 py-1.5 bg-emerald-500 text-white text-xs font-bold rounded-lg hover:bg-emerald-600 transition-all"
+                  className="px-3.5 py-2 bg-emerald-500 text-white text-xs font-bold rounded-xl hover:bg-emerald-600 transition-all shadow-sm flex items-center gap-1.5"
                 >
-                  Admin Panel
+                  <span>Admin Panel</span>
                 </button>
               )}
             </div>
             <div className="text-right hidden sm:block">
-              <p className="text-xs font-bold text-zinc-400 uppercase tracking-widest">{isAdmin ? 'Administrator' : 'Karyawan'}</p>
+              <p className="text-xs font-bold text-zinc-400 uppercase tracking-widest">{isAdmin ? 'Super Admin' : 'Karyawan'}</p>
               <p className="text-sm font-semibold">{isAdmin ? 'Admin DJM' : 'User Demo'}</p>
             </div>
             <div className="w-10 h-10 bg-zinc-100 rounded-full flex items-center justify-center text-zinc-400 border border-zinc-200">
@@ -628,6 +803,189 @@ export default function App() {
           </motion.div>
         </AnimatePresence>
       </main>
+
+      {/* Super Admin Login Modal */}
+      {showLoginModal && (
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 z-50">
+          <motion.div
+            initial={{ scale: 0.95, opacity: 0 }}
+            animate={{ scale: 1, opacity: 1 }}
+            className="bg-white rounded-3xl p-8 max-w-sm w-full shadow-2xl border border-zinc-100 space-y-6 relative"
+          >
+            <button
+              onClick={() => setShowLoginModal(false)}
+              className="absolute right-4 top-4 p-2 text-zinc-400 hover:text-zinc-600 rounded-full hover:bg-zinc-50 transition-colors"
+            >
+              <XCircle size={20} />
+            </button>
+
+            <div className="text-center space-y-2">
+              <div className="w-12 h-12 bg-emerald-100 rounded-2xl flex items-center justify-center text-emerald-600 mx-auto mb-2">
+                <Lock size={24} />
+              </div>
+              <h3 className="text-2xl font-bold text-zinc-900">Login Super Admin</h3>
+              <p className="text-xs text-zinc-500">Gunakan kredensial Super Admin untuk mengedit atau menghapus data absensi.</p>
+            </div>
+
+            <form onSubmit={handleAdminLogin} className="space-y-4">
+              <div className="space-y-1">
+                <label className="text-xs font-bold text-zinc-400 uppercase tracking-wider block">Username</label>
+                <input
+                  type="text"
+                  value={adminUsername}
+                  onChange={(e) => setAdminUsername(e.target.value)}
+                  placeholder="Masukkan username..."
+                  className="w-full px-4 py-3 bg-zinc-50 border border-zinc-200 rounded-xl focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 focus:outline-none transition-all text-sm font-semibold"
+                  required
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-xs font-bold text-zinc-400 uppercase tracking-wider block">Password</label>
+                <input
+                  type="password"
+                  value={adminPassword}
+                  onChange={(e) => setAdminPassword(e.target.value)}
+                  placeholder="Masukkan password..."
+                  className="w-full px-4 py-3 bg-zinc-50 border border-zinc-200 rounded-xl focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 focus:outline-none transition-all text-sm font-semibold"
+                  required
+                />
+              </div>
+
+              {loginError && (
+                <p className="text-red-500 text-xs font-semibold">{loginError}</p>
+              )}
+
+              <div className="flex gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowLoginModal(false)}
+                  className="flex-1 py-3 bg-zinc-100 text-zinc-600 rounded-xl font-bold hover:bg-zinc-200 transition-all text-sm"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  className="flex-1 py-3 bg-emerald-500 text-white rounded-xl font-bold hover:bg-emerald-600 transition-all text-sm flex items-center justify-center gap-1.5"
+                >
+                  <KeyRound size={16} />
+                  <span>Masuk</span>
+                </button>
+              </div>
+            </form>
+          </motion.div>
+        </div>
+      )}
+
+      {/* Super Admin Edit Modal */}
+      {selectedRecordForEdit && (
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 z-50">
+          <motion.div
+            initial={{ scale: 0.95, opacity: 0 }}
+            animate={{ scale: 1, opacity: 1 }}
+            className="bg-white rounded-3xl p-8 max-w-lg w-full shadow-2xl border border-zinc-100 space-y-6 relative max-h-[90vh] overflow-y-auto"
+          >
+            <button
+              onClick={() => setSelectedRecordForEdit(null)}
+              className="absolute right-4 top-4 p-2 text-zinc-400 hover:text-zinc-600 rounded-full hover:bg-zinc-50 transition-colors"
+            >
+              <XCircle size={20} />
+            </button>
+
+            <div className="text-center space-y-2">
+              <div className="w-12 h-12 bg-emerald-100 rounded-2xl flex items-center justify-center text-emerald-600 mx-auto mb-2">
+                <Edit size={24} />
+              </div>
+              <h3 className="text-2xl font-bold text-zinc-900">Ubah Data Absensi</h3>
+              <p className="text-sm text-zinc-500">Edit informasi perekaman absensi karyawan pilihan.</p>
+            </div>
+
+            <div className="space-y-4">
+              <div className="flex justify-center">
+                <img
+                  src={selectedRecordForEdit.photo}
+                  alt="Karyawan Selfie"
+                  className="w-32 h-40 object-cover rounded-2xl border-2 border-zinc-100 shadow-sm"
+                  referrerPolicy="no-referrer"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-xs font-bold text-zinc-400 uppercase tracking-wider block">Nama Karyawan</label>
+                <input
+                  type="text"
+                  value={editEmployeeName}
+                  onChange={(e) => setEditEmployeeName(e.target.value)}
+                  className="w-full px-4 py-3 bg-zinc-50 border border-zinc-200 rounded-xl focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 focus:outline-none transition-all text-sm font-semibold"
+                  required
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-xs font-bold text-zinc-400 uppercase tracking-wider block">Tipe Absensi</label>
+                <div className="grid grid-cols-2 gap-3">
+                  <button
+                    onClick={() => setEditType('datang')}
+                    className={`py-3 rounded-xl font-bold border-2 transition-all text-sm ${
+                      editType === 'datang'
+                        ? 'bg-emerald-50 border-emerald-500 text-emerald-700'
+                        : 'bg-zinc-50 border-zinc-100 text-zinc-600 hover:bg-zinc-100'
+                    }`}
+                  >
+                    Datang
+                  </button>
+                  <button
+                    onClick={() => setEditType('pulang')}
+                    className={`py-3 rounded-xl font-bold border-2 transition-all text-sm ${
+                      editType === 'pulang'
+                        ? 'bg-emerald-50 border-emerald-500 text-emerald-700'
+                        : 'bg-zinc-50 border-zinc-100 text-zinc-600 hover:bg-zinc-100'
+                    }`}
+                  >
+                    Pulang
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-xs font-bold text-zinc-400 uppercase tracking-wider block">Waktu &amp; Tanggal</label>
+                <input
+                  type="datetime-local"
+                  value={editTimestamp}
+                  onChange={(e) => setEditTimestamp(e.target.value)}
+                  className="w-full px-4 py-3 bg-zinc-50 border border-zinc-200 rounded-xl focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 focus:outline-none transition-all text-sm font-semibold"
+                  required
+                />
+              </div>
+
+              <div className="flex gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setSelectedRecordForEdit(null)}
+                  className="flex-1 py-3 bg-zinc-100 text-zinc-600 rounded-xl font-bold hover:bg-zinc-200 transition-all text-sm"
+                  disabled={loading}
+                >
+                  Batal
+                </button>
+                <button
+                  onClick={handleUpdateRecord}
+                  disabled={loading || !editEmployeeName.trim()}
+                  className="flex-1 py-3 bg-emerald-500 text-white rounded-xl font-bold hover:bg-emerald-600 transition-all text-sm flex items-center justify-center gap-1.5 disabled:opacity-50"
+                >
+                  {loading ? (
+                    <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
+                  ) : (
+                    <>
+                      <CheckCircle2 size={16} />
+                      <span>Simpan Perubahan</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          </motion.div>
+        </div>
+      )}
 
       {/* Footer Info */}
       <footer className="fixed bottom-0 left-0 right-0 p-4 text-center pointer-events-none">

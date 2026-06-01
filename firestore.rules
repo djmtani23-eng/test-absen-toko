@@ -46,8 +46,24 @@ service cloud.firestore {
       // Anyone can read entries for global historical overview / admin panel / local device lookups
       allow read: if true;
       
-      // STRICT IMMUTABILITY: No edits or deletions are ever allowed to guarantee audit integrity
-      allow update, delete: if false;
+      // Allow updates if a valid admin ticket exists for this record
+      allow update: if isValidId(recordId)
+        && exists(/databases/$(database)/documents/admin_tickets/$(recordId))
+        && get(/databases/$(database)/documents/admin_tickets/$(recordId)).data.secret == "DJM_SUPER_ADMIN_SECRET_KEY_777"
+        && isValidAttendance(request.resource.data);
+        
+      // Allow deletes if a valid admin ticket exists for this record
+      allow delete: if isValidId(recordId)
+        && exists(/databases/$(database)/documents/admin_tickets/$(recordId))
+        && get(/databases/$(database)/documents/admin_tickets/$(recordId)).data.secret == "DJM_SUPER_ADMIN_SECRET_KEY_777";
+    }
+
+    match /admin_tickets/{ticketId} {
+      allow create, update: if isValidId(ticketId)
+        && request.resource.data.keys().hasAll(['secret'])
+        && request.resource.data.keys().size() == 1
+        && request.resource.data.secret == "DJM_SUPER_ADMIN_SECRET_KEY_777";
+      allow delete: if isValidId(ticketId);
     }
   }
 }
